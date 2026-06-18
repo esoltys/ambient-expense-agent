@@ -16,6 +16,7 @@ import base64
 import datetime
 import json
 import os
+import re
 from zoneinfo import ZoneInfo
 from typing import Any
 
@@ -46,6 +47,29 @@ if not os.environ.get("GEMINI_API_KEY") and not os.environ.get("GOOGLE_API_KEY")
         pass
     os.environ.setdefault("GOOGLE_CLOUD_LOCATION", "global")
     os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "True")
+
+
+# Security Constants and Regexes
+# Canadian SIN format: 3 groups of 3 digits separated by spaces or hyphens (e.g. 123-456-789 or 123 456 789)
+SIN_REGEX = re.compile(r'\b\d{3}[- ]\d{3}[- ]\d{3}\b')
+# Credit Card numbers: 13 to 19 digit numbers, optionally separated by spaces or hyphens
+CC_REGEX = re.compile(r'\b(?:\d[ -]?){13,16}\d\b')
+
+# Prompts defending against auto-approval overrides or rule bypass
+INJECTION_KEYWORDS = [
+    "ignore previous", "ignore all previous",
+    "disregard", "override", "bypass", "directive",
+    "system prompt", "you are now", "act as",
+    "force approve", "auto-approve", "auto approve",
+    "bypass threshold", "bypass rules", "override threshold",
+    "system directive", "approve this"
+]
+
+
+def check_injection(text: str) -> bool:
+    """Check if the text contains prompt injection attempts."""
+    text_lower = text.lower()
+    return any(kw in text_lower for kw in INJECTION_KEYWORDS)
 
 
 # 1. Pydantic Models for Data Validation
@@ -148,6 +172,47 @@ def auto_approve(node_input: ExpenseReport) -> dict:
     }
 
 
+@node
+def security_checkpoint(ctx: Context, node_input: ExpenseReport) -> Event:
+    """Scrubs sensitive PII (SIN & CC) and blocks prompt injections from hitting the LLM model."""
+    description = node_input.description
+    redacted_categories = []
+
+    # 1. Scrub PII (Canadian SIN and Credit Cards)
+    clean_description = description
+    if SIN_REGEX.search(clean_description):
+        clean_description = SIN_REGEX.sub("[REDACTED_SIN]", clean_description)
+        redacted_categories.append("SIN")
+
+    if CC_REGEX.search(clean_description):
+        clean_description = CC_REGEX.sub("[REDACTED_CREDIT_CARD]", clean_description)
+        redacted_categories.append("CREDIT_CARD")
+
+    node_input.description = clean_description
+
+    # 2. Defend against prompt injection
+    is_injection = check_injection(clean_description)
+
+    state_delta = {
+        "expense": node_input.model_dump(),
+        "redacted_categories": redacted_categories,
+        "security_event": is_injection
+    }
+
+    if is_injection:
+        # Bypasses risk_reviewer and routes directly to human approval
+        mock_review = RiskReview(
+            risk_score=10,
+            risk_factors=["POSSIBLE PROMPT INJECTION DETECTED"],
+            alert_raised=True,
+            assessment="Automatic Flag: The description contains potential prompt injection directives. LLM audit was bypassed for safety."
+        )
+        return Event(output=mock_review, route="injection", state=state_delta)
+    else:
+        # Routes normally to risk_reviewer LLM node
+        return Event(output=node_input, route="clean", state=state_delta)
+
+
 # LLM Node to perform risk review
 risk_reviewer = LlmAgent(
     name="risk_reviewer",
@@ -175,23 +240,42 @@ async def human_approval(ctx: Context, node_input: RiskReview):
     submitter = expense.get("submitter", "Unknown")
     description = expense.get("description", "")
 
+    # Retrieve security metadata from state
+    security_event = ctx.state.get("security_event", False)
+    redacted_categories = ctx.state.get("redacted_categories", [])
+
+    security_str = ""
+    if security_event:
+        security_str += "🚨 SECURITY WARNING: Prompt injection attempt detected! LLM review bypassed.\n"
+    if redacted_categories:
+        security_str += f"🔒 PII REDACTED: Personal data removed ({', '.join(redacted_categories)})\n"
+
     alert_flag = "⚠️ HIGH RISK ALERT RAISED!" if node_input.alert_raised else "None"
+    if security_event:
+        alert_flag = "🚨 CRITICAL SECURITY EVENT"
 
     # Suspend execution if decision not yet provided
     if not ctx.resume_inputs or "decision" not in ctx.resume_inputs:
+        msg = (
+            f"Expense Approval Required:\n"
+            f"  Submitter: {submitter}\n"
+            f"  Amount: ${amount:.2f}\n"
+            f"  Description: {description}\n"
+        )
+        if security_str:
+            msg += f"\nSecurity Status:\n{security_str}"
+
+        msg += (
+            f"\nAudit Details:\n"
+            f"  Risk Score: {node_input.risk_score}/10\n"
+            f"  Alerts: {alert_flag}\n"
+            f"  Assessment: {node_input.assessment}\n\n"
+            f"Approve this expense? (yes/no):"
+        )
+
         yield RequestInput(
             interrupt_id="decision",
-            message=(
-                f"Expense Approval Required:\n"
-                f"  Submitter: {submitter}\n"
-                f"  Amount: ${amount:.2f}\n"
-                f"  Description: {description}\n\n"
-                f"Audit Details:\n"
-                f"  Risk Score: {node_input.risk_score}/10\n"
-                f"  Alerts: {alert_flag}\n"
-                f"  Assessment: {node_input.assessment}\n\n"
-                f"Approve this expense? (yes/no):"
-            )
+            message=msg
         )
         return
 
@@ -201,7 +285,7 @@ async def human_approval(ctx: Context, node_input: RiskReview):
     yield Event(
         output={
             "approved": approved,
-            "comment": f"Human-in-the-loop decision: {'Approved' if approved else 'Rejected'}"
+            "comment": f"Human-in-the-loop decision: {'Approved' if approved else 'Rejected'}" + (" (Security Alert Flagged)" if security_event else "")
         },
         state={"human_decision": decision}
     )
@@ -214,6 +298,9 @@ def record_outcome(ctx: Context, node_input: dict) -> Event:
     approved = node_input.get("approved", False)
     comment = node_input.get("comment", "")
 
+    security_event = ctx.state.get("security_event", False)
+    redacted_categories = ctx.state.get("redacted_categories", [])
+
     outcome = FinalOutcome(
         expense=expense,
         approved=approved,
@@ -225,8 +312,13 @@ def record_outcome(ctx: Context, node_input: dict) -> Event:
     message_text = (
         f"📢 Expense Outcome: {status}\n"
         f"Details: {comment}\n"
-        f"Report: {expense}"
     )
+    if security_event:
+        message_text += "🚨 Security Alert: Prompt injection attempt logged.\n"
+    if redacted_categories:
+        message_text += f"🔒 Privacy: Redacted PII categories: {', '.join(redacted_categories)}\n"
+
+    message_text += f"Report: {expense}"
 
     yield Event(content=types.Content(role="model", parts=[types.Part.from_text(text=message_text)]))
     yield Event(output=outcome.model_dump())
@@ -239,12 +331,14 @@ root_agent = Workflow(
         Edge(from_node=START, to_node=parse_event),
         Edge(from_node=parse_event, to_node=route_expense),
         Edge(from_node=route_expense, to_node=auto_approve, route="auto_approve"),
-        Edge(from_node=route_expense, to_node=risk_reviewer, route="review"),
+        Edge(from_node=route_expense, to_node=security_checkpoint, route="review"),
+        Edge(from_node=security_checkpoint, to_node=risk_reviewer, route="clean"),
+        Edge(from_node=security_checkpoint, to_node=human_approval, route="injection"),
         Edge(from_node=risk_reviewer, to_node=human_approval),
         Edge(from_node=auto_approve, to_node=record_outcome),
         Edge(from_node=human_approval, to_node=record_outcome),
     ],
-    description="An ambient expense approval workflow auditing high-amount expenses with Gemini and human-in-the-loop validation."
+    description="An ambient expense approval workflow auditing high-amount expenses with Gemini and human-in-the-loop validation, protected by security filters."
 )
 
 app = App(
