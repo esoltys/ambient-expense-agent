@@ -31,7 +31,8 @@ async def handle_pubsub(request: Request):
     """Web service endpoint accepting Pub/Sub push notifications and driving the workflow."""
     try:
         body = await request.json()
-        logger.info(f"Received raw Pub/Sub message: {json.dumps(body)}")
+        # Avoid logging raw payload to prevent leaking PII / credentials in logs
+        logger.info("Received Pub/Sub notification event")
 
         # Extract and normalize subscription path
         subscription = body.get("subscription", "projects/unknown/subscriptions/default-sub")
@@ -73,16 +74,22 @@ async def handle_pubsub(request: Request):
 
         logger.info(f"Workflow execution completed. Event count: {len(events)}")
         
-        # Log final outcome events
+        # Log only the final outcomes from the record_outcome node to prevent logging intermediate unscrubbed PII
         for event in events:
-            if event.output is not None:
-                output_val = event.output
-                if hasattr(output_val, "model_dump"):
-                    output_val = output_val.model_dump()
-                try:
-                    logger.info(f"Recorded Final Output: {json.dumps(output_val)}")
-                except TypeError:
-                    logger.info(f"Recorded Final Output: {str(output_val)}")
+            if event.node_info and event.node_info.path and "record_outcome" in event.node_info.path:
+                if event.output is not None:
+                    output_val = event.output
+                    if hasattr(output_val, "model_dump"):
+                        output_val = output_val.model_dump()
+                    try:
+                        logger.info(f"Recorded Final Output: {json.dumps(output_val)}")
+                    except TypeError:
+                        logger.info(f"Recorded Final Output: {str(output_val)}")
+                elif event.content is not None:
+                    from google.adk.utils.content_utils import extract_text_from_content
+                    text = extract_text_from_content(event.content)
+                    if text:
+                        logger.info(f"Model Outcome Message: {text}")
 
         return {
             "status": "success",
