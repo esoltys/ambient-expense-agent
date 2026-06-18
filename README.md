@@ -7,7 +7,8 @@ Agent generated with `agents-cli` version `0.5.0`
 
 ```
 ambient-expense-agent/
-├── app/         # Core agent code
+├── expense_agent/ # Core agent code
+│   ├── config.py              # Configuration variables (threshold & model)
 │   ├── agent.py               # Main agent logic
 │   ├── agent_runtime_app.py    # Agent Runtime application logic
 │   └── app_utils/             # App utilities and helpers
@@ -68,11 +69,37 @@ You can also use features from the [ADK](https://adk.dev/) CLI with `uv run adk`
 | `agents-cli infra cicd` | One-command setup of entire CI/CD pipeline + infrastructure |
 | `agents-cli scaffold upgrade` | Auto-upgrade to latest version while preserving customizations |
 
+## Agent Workflow Architecture
+
+The expense approval agent is implemented as a deterministic ADK 2.0 graph workflow:
+
+```mermaid
+graph TD
+    START --> parse_event[parse_event]
+    parse_event --> route_expense[route_expense]
+    route_expense -- "auto_approve" --> auto_approve[auto_approve]
+    route_expense -- "review" --> security_checkpoint[security_checkpoint]
+    security_checkpoint -- "clean" --> risk_reviewer[risk_reviewer - LLM]
+    security_checkpoint -- "injection" --> human_approval[human_approval]
+    risk_reviewer --> human_approval
+    auto_approve --> record_outcome[record_outcome]
+    human_approval --> record_outcome
+```
+
+Each step handles the following logic:
+1. **`parse_event`**: Ingests incoming Pub/Sub or JSON event structures, resolving base64 data and types.Content wrapping.
+2. **`route_expense`**: Determines routing by comparing the amount against the threshold.
+3. **`auto_approve`**: Instantly approves expenses under the threshold ($100.0).
+4. **`security_checkpoint`**: Scrubs PII (SIN & CC) and evaluates potential prompt injection. Bypasses the LLM if injection is detected.
+5. **`risk_reviewer`**: Audits the expense details using `gemini-3.1-flash-lite`.
+6. **`human_approval`**: Pauses and queries the human reviewer for approval (injecting security alert/redaction details).
+7. **`record_outcome`**: Finalizes execution, rendering the outcome structure.
+
 ---
 
 ## Development
 
-Edit your agent logic in `app/agent.py` and test with `agents-cli playground` - it auto-reloads on save.
+Edit your agent logic in `expense_agent/agent.py` and test with `agents-cli playground` - it auto-reloads on save.
 
 ## Deployment
 
