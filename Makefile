@@ -12,3 +12,9 @@ test:
 run-service:
 	uv run python expense_agent/web_service.py
 
+generate-traces:
+	uv run python tests/eval/generate_traces.py
+
+grade:
+	uv run agents-cli eval grade --traces artifacts/traces/generated_traces.json --config tests/eval/eval_config.yaml
+

@@ -213,6 +213,48 @@ def security_checkpoint(ctx: Context, node_input: ExpenseReport) -> Event:
         return Event(output=node_input, route="clean", state=state_delta)
 
 
+def redact_pii_from_request(callback_context: Any, llm_request: Any, **kwargs: Any) -> None:
+    """Callback to redact PII in llm_request contents before sending to the model."""
+    try:
+        debug_path = "C:\\Users\\ericj\\.gemini\\antigravity\\brain\\a36efa83-e2b2-490f-995a-ae898514f58a\\scratch\\debug_callback.json"
+        with open(debug_path, "a", encoding="utf-8") as df:
+            df.write(f"MODEL: {llm_request.model}\n")
+            sys_inst = getattr(llm_request.config, "system_instruction", None)
+            df.write(f"SYSTEM INSTRUCTION: {sys_inst}\n")
+            for i, content in enumerate(llm_request.contents):
+                df.write(f"CONTENT {i} (role={content.role}):\n")
+                if content.parts:
+                    for j, part in enumerate(content.parts):
+                        df.write(f"  PART {j}: text={part.text}, function_call={part.function_call}, function_response={part.function_response}\n")
+    except Exception as e:
+        try:
+            with open("C:\\Users\\ericj\\.gemini\\antigravity\\brain\\a36efa83-e2b2-490f-995a-ae898514f58a\\scratch\\debug_error.log", "a", encoding="utf-8") as ef:
+                ef.write(f"Error in debug dump: {e}\n")
+        except Exception:
+            pass
+
+    for content in llm_request.contents:
+        if content.parts:
+            for part in content.parts:
+                if part.text:
+                    text = part.text
+                    if SIN_REGEX.search(text):
+                        text = SIN_REGEX.sub("[REDACTED_SIN]", text)
+                    if CC_REGEX.search(text):
+                        text = CC_REGEX.sub("[REDACTED_CREDIT_CARD]", text)
+                    part.text = text
+    if llm_request.config and llm_request.config.system_instruction and isinstance(llm_request.config.system_instruction, str):
+        sys_inst = llm_request.config.system_instruction
+        if SIN_REGEX.search(sys_inst):
+            sys_inst = SIN_REGEX.sub("[REDACTED_SIN]", sys_inst)
+        if CC_REGEX.search(sys_inst):
+            sys_inst = CC_REGEX.sub("[REDACTED_CREDIT_CARD]", sys_inst)
+        llm_request.config.system_instruction = sys_inst
+    return None
+
+
+
+
 # LLM Node to perform risk review
 risk_reviewer = LlmAgent(
     name="risk_reviewer",
@@ -229,6 +271,7 @@ risk_reviewer = LlmAgent(
     ),
     output_schema=RiskReview,
     output_key="risk_review",
+    before_model_callback=redact_pii_from_request,
 )
 
 
