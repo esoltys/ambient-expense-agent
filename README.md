@@ -1,5 +1,7 @@
 # ambient-expense-agent
 
+![Local Playground Interface](screenshot-01.png)
+
 Simple ReAct agent
 Agent generated with `agents-cli` version `0.5.0`
 
