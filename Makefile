@@ -9,3 +9,6 @@ playground:
 test:
 	uv run pytest
 
+run-service:
+	uv run python expense_agent/web_service.py
+
