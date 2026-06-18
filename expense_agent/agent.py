@@ -232,7 +232,7 @@ risk_reviewer = LlmAgent(
 )
 
 
-@node
+@node(rerun_on_resume=True)
 async def human_approval(ctx: Context, node_input: RiskReview):
     """Workflow step that pauses for human decision if an LLM audit is triggered."""
     expense = ctx.state.get("expense", {})
@@ -280,7 +280,10 @@ async def human_approval(ctx: Context, node_input: RiskReview):
         return
 
     decision = ctx.resume_inputs["decision"]
-    approved = decision.lower() in ("yes", "y", "approve")
+    if isinstance(decision, dict):
+        decision = decision.get("output", decision.get("result", next(iter(decision.values())))) if decision else "no"
+    decision_str = str(decision).strip().lower()
+    approved = decision_str in ("yes", "y", "approve", "true")
 
     yield Event(
         output={
