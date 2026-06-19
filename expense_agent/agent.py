@@ -215,24 +215,6 @@ def security_checkpoint(ctx: Context, node_input: ExpenseReport) -> Event:
 
 def redact_pii_from_request(callback_context: Any, llm_request: Any, **kwargs: Any) -> None:
     """Callback to redact PII in llm_request contents before sending to the model."""
-    try:
-        debug_path = "C:\\Users\\ericj\\.gemini\\antigravity\\brain\\a36efa83-e2b2-490f-995a-ae898514f58a\\scratch\\debug_callback.json"
-        with open(debug_path, "a", encoding="utf-8") as df:
-            df.write(f"MODEL: {llm_request.model}\n")
-            sys_inst = getattr(llm_request.config, "system_instruction", None)
-            df.write(f"SYSTEM INSTRUCTION: {sys_inst}\n")
-            for i, content in enumerate(llm_request.contents):
-                df.write(f"CONTENT {i} (role={content.role}):\n")
-                if content.parts:
-                    for j, part in enumerate(content.parts):
-                        df.write(f"  PART {j}: text={part.text}, function_call={part.function_call}, function_response={part.function_response}\n")
-    except Exception as e:
-        try:
-            with open("C:\\Users\\ericj\\.gemini\\antigravity\\brain\\a36efa83-e2b2-490f-995a-ae898514f58a\\scratch\\debug_error.log", "a", encoding="utf-8") as ef:
-                ef.write(f"Error in debug dump: {e}\n")
-        except Exception:
-            pass
-
     for content in llm_request.contents:
         if content.parts:
             for part in content.parts:

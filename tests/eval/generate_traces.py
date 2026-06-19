@@ -24,9 +24,19 @@ def _clean_event(event):
     # Filter content
     cleaned_content = {"role": content.get("role") or "model"}
     cleaned_parts = []
+    import re
+    sin_regex = re.compile(r'\b\d{3}[- ]\d{3}[- ]\d{3}\b')
+    cc_regex = re.compile(r'\b(?:\d[ -]?){13,16}\d\b')
     for part in content.get("parts") or []:
         part_dict = copy.deepcopy(part)
         part_dict.pop("thought_signature", None)
+        if "text" in part_dict and part_dict["text"]:
+            text = part_dict["text"]
+            if sin_regex.search(text):
+                text = sin_regex.sub("[REDACTED_SIN]", text)
+            if cc_regex.search(text):
+                text = cc_regex.sub("[REDACTED_CREDIT_CARD]", text)
+            part_dict["text"] = text
         cleaned_parts.append(part_dict)
     cleaned_content["parts"] = cleaned_parts
     cleaned["content"] = cleaned_content
